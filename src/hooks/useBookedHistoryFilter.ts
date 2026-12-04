@@ -25,6 +25,28 @@ interface UseBookedHistoryFilterProps {
   isWhatsAppSent?: (tracking: string, id?: string) => boolean
 }
 
+// Normalize Pakistani phone digits so 0300..., 92300..., and 300... match uniformly
+function normalizePhoneDigits(val?: string): string {
+  const digits = (val || '').replace(/\D/g, '')
+  if (digits.startsWith('92') && digits.length >= 11) {
+    return '0' + digits.slice(2)
+  }
+  return digits
+}
+
+function matchesPhone(itemPhone: string | undefined, queryLower: string, queryDigits: string): boolean {
+  const raw = (itemPhone || '').toLowerCase()
+  if (raw.includes(queryLower)) return true
+  if (queryDigits.length < 3) return false
+  const itemRawDigits = (itemPhone || '').replace(/\D/g, '')
+  const itemNorm = normalizePhoneDigits(itemPhone)
+  const queryNorm = queryDigits.startsWith('92') && queryDigits.length >= 11 ? '0' + queryDigits.slice(2) : queryDigits
+  return (
+    itemRawDigits.includes(queryDigits) ||
+    itemNorm.includes(queryNorm)
+  )
+}
+
 // Check single term match against item and field scope
 export function checkItemMatchesTerm(item: BookedParcel, term: string, scope: SearchScopeType | string = 'all'): boolean {
   if (!term || !term.trim()) return false
@@ -35,22 +57,20 @@ export function checkItemMatchesTerm(item: BookedParcel, term: string, scope: Se
   if (s === 'name' || s === 'customername' || s === 'customer') {
     return (item.name || '').toLowerCase().includes(q)
   } else if (s === 'phone' || s === 'customerphone') {
-    const itemDigits = (item.phone || '').replace(/\D/g, '')
-    const matchesRaw = (item.phone || '').toLowerCase().includes(q)
-    const matchesDigits = cleanDigits.length > 0 && itemDigits.includes(cleanDigits)
-    return matchesRaw || matchesDigits
+    return matchesPhone(item.phone, q, cleanDigits)
   } else if (s === 'reference' || s === 'orderref' || s === 'order#' || s === 'id') {
     return (item.id || '').toLowerCase().includes(q)
   } else if (s === 'tracking' || s === 'trackingnumber' || s === 'cn') {
     return (item.tracking || '').toLowerCase().includes(q)
   } else {
-    // 'all': match order id, tracking, customer name, phone, or destination city
+    // 'all': match order id, tracking, customer name, phone, destination city, or delivery address
     return (
       (item.id || '').toLowerCase().includes(q) ||
       (item.tracking || '').toLowerCase().includes(q) ||
       (item.name || '').toLowerCase().includes(q) ||
-      (item.phone || '').toLowerCase().includes(q) ||
-      (item.city || '').toLowerCase().includes(q)
+      matchesPhone(item.phone, q, cleanDigits) ||
+      (item.city || '').toLowerCase().includes(q) ||
+      (item.address || '').toLowerCase().includes(q)
     )
   }
 }
@@ -183,8 +203,6 @@ export function useBookedHistoryFilter({
     let delivered = 0
     let returned = 0
     let cancelled = 0
-    let waSent = 0
-    let waPending = 0
 
     statusScopedHistory.forEach(h => {
       const cat = getStatusCategory(h.status, h.tracking, Boolean(h.hasLoadSheet || (h as any).has_load_sheet))
@@ -196,13 +214,6 @@ export function useBookedHistoryFilter({
       else if (cat === 'delivered') delivered++
       else if (cat === 'returned') returned++
       else if (cat === 'cancelled') cancelled++
-
-      const sent = Boolean(h.whatsapp_sent || h.whatsappSent || (isWhatsAppSent && isWhatsAppSent(h.tracking, h.id)))
-      if (sent) {
-        waSent++
-      } else {
-        waPending++
-      }
     })
 
     // 2. Source Counts Scope: Filtered by date range, search query/scope, city, status, and WhatsApp
@@ -231,6 +242,29 @@ export function useBookedHistoryFilter({
       }
     })
 
+    // 3. WhatsApp Counts Scope: Filtered by date, search, city, source, and status (excluding whatsappFilter)
+    const waScopedHistory = history.filter(h => {
+      if (!matchesDateRange(h.bookingDate, fromDate, toDate)) return false
+      if (!matchesSearchCriteria(h, searchQuery, searchScope, searchExclude, searchIncludes, searchExcludes)) return false
+      if (!matchesCity(h.city, pickupFilter)) return false
+      if (!matchesSource(h.source, sourceFilter)) return false
+
+      if (statusFilter !== 'all') {
+        const cat = getStatusCategory(h.status, h.tracking, Boolean(h.hasLoadSheet || (h as any).has_load_sheet))
+        if (cat !== statusFilter) return false
+      }
+      if (!matchesSelectStatus(h.status, h.tracking, Boolean(h.hasLoadSheet || (h as any).has_load_sheet), statusSelect)) return false
+      return true
+    })
+
+    let scopedWaSent = 0
+    let scopedWaPending = 0
+    waScopedHistory.forEach(h => {
+      const sent = Boolean(h.whatsapp_sent || h.whatsappSent || (isWhatsAppSent && isWhatsAppSent(h.tracking, h.id)))
+      if (sent) scopedWaSent++
+      else scopedWaPending++
+    })
+
     return { 
       counts: { 
         all, 
@@ -242,8 +276,9 @@ export function useBookedHistoryFilter({
         delivered, 
         returned, 
         cancelled, 
-        waSent, 
-        waPending 
+        waAll: waScopedHistory.length,
+        waSent: scopedWaSent, 
+        waPending: scopedWaPending 
       },
       sourceCounts: {
         all: sourceScopedHistory.length,

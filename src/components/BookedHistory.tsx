@@ -46,10 +46,11 @@ interface BookedHistoryProps {
 }
 
 export function BookedHistory({ settings, history, onUpdateHistory, userId }: BookedHistoryProps) {
-  // Purge any legacy fixed-pixel column widths from localStorage so layout is 100% responsive
+  // Purge legacy fixed-pixel column widths and any stuck search-exclude flag from localStorage
   useEffect(() => {
     try {
       localStorage.removeItem('history_desktop_grid_col_widths')
+      localStorage.removeItem('zaynah_history_search_exclude')
     } catch {}
   }, [])
 
@@ -57,17 +58,12 @@ export function BookedHistory({ settings, history, onUpdateHistory, userId }: Bo
   const [sourceFilter, setSourceFilter] = useState<SourceFilterType>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [searchScope, setSearchScope] = useState<SearchScopeType>('all')
-  const [searchExclude, setSearchExclude] = useState<boolean>(() => {
-    return typeof window !== 'undefined' && localStorage.getItem('zaynah_history_search_exclude') === 'true'
-  })
+  const [searchExclude, setSearchExclude] = useState<boolean>(false)
   const [searchIncludes, setSearchIncludes] = useState<string[]>([])
   const [searchExcludes, setSearchExcludes] = useState<string[]>([])
 
   const handleToggleSearchExclude = (val: boolean) => {
     setSearchExclude(val)
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('zaynah_history_search_exclude', String(val))
-    }
   }
   const [fromDate, setFromDate] = useState<string>(() => getLocalTodayDate())
   const [toDate, setToDate] = useState<string>(() => getLocalTodayDate())
@@ -253,6 +249,7 @@ export function BookedHistory({ settings, history, onUpdateHistory, userId }: Bo
     setSearchQuery('')
     setSearchIncludes([])
     setSearchExcludes([])
+    setSearchExclude(false)
     setSearchScope('all')
     setFromDate(today)
     setToDate(today)
@@ -337,7 +334,7 @@ export function BookedHistory({ settings, history, onUpdateHistory, userId }: Bo
   }, [combinedHistory, fromDate, toDate, searchQuery, searchScope, searchExclude, searchIncludes, searchExcludes])
 
   const pendingLoadsheetParcels = useMemo(() => {
-    return filteredParcels.filter(p => getStatusCategory(p.status, p.tracking, p.hasLoadSheet) === 'pending_loadsheet')
+    return filteredParcels.filter(p => getStatusCategory(p.status, p.tracking, Boolean(p.hasLoadSheet || (p as any).has_load_sheet)) === 'pending_loadsheet')
   }, [filteredParcels])
 
   // Filtered & Selected Total COD Value (Reactive to all active filters)
@@ -529,7 +526,7 @@ export function BookedHistory({ settings, history, onUpdateHistory, userId }: Bo
         printableCount={combinedHistory.filter(p => selectedIds.includes(p.tracking) && !isCancelledStatus(p.status) && getStatusCategory(p.status, p.tracking) !== 'returned').length}
         loadsheetableCount={
           selectedIds.length > 0
-            ? combinedHistory.filter(p => selectedIds.includes(p.tracking) && getStatusCategory(p.status, p.tracking, p.hasLoadSheet) === 'pending_loadsheet').length
+            ? combinedHistory.filter(p => selectedIds.includes(p.tracking) && getStatusCategory(p.status, p.tracking, Boolean(p.hasLoadSheet || (p as any).has_load_sheet)) === 'pending_loadsheet').length
             : pendingLoadsheetParcels.length
         }
         onSelectAll={() => handleSelectAll(true, filteredParcels.map(p => p.tracking))}
@@ -722,7 +719,7 @@ export function BookedHistory({ settings, history, onUpdateHistory, userId }: Bo
             fromDate,
             toDate,
             statusFilter,
-            cityFilter: 'all',
+            cityFilter: pickupFilter,
             sourceFilter,
             searchQuery,
             searchIncludes,

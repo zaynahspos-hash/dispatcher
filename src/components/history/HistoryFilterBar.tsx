@@ -45,6 +45,7 @@ interface HistoryFilterBarProps {
     delivered: number
     returned: number
     cancelled: number
+    waAll?: number
     waSent?: number
     waPending?: number
   }
@@ -103,7 +104,7 @@ export function HistoryFilterBar({
     (sourceFilter && sourceFilter !== 'all') ||
     (statusFilter && statusFilter !== 'all') ||
     (searchScope && searchScope !== 'all') ||
-    (searchQuery && searchExclude) ||
+    Boolean(searchExclude) ||
     searchQuery ||
     (searchIncludes && searchIncludes.length > 0) ||
     (searchExcludes && searchExcludes.length > 0)
@@ -155,12 +156,9 @@ export function HistoryFilterBar({
   }
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
       e.preventDefault()
-      handleAddPin()
-    } else if (e.key === ',' || e.key === ';') {
-      e.preventDefault()
-      handleAddPin()
+      handleAddPin(searchExclude ? 'exclude' : undefined)
     }
   }
 
@@ -237,11 +235,11 @@ export function HistoryFilterBar({
             </select>
           )}
 
-          <div className="sw flex-1 min-w-0">
-            <SearchIcon className="w-4 h-4 shrink-0 pointer-events-none text-[var(--t3)]" />
+          <div className={`sw flex-1 min-w-0 ${searchExclude ? '!border-rose-500 !ring-2 !ring-rose-500/15' : ''}`}>
+            <SearchIcon className={`w-4 h-4 shrink-0 pointer-events-none ${searchExclude ? 'text-rose-500' : 'text-[var(--t3)]'}`} />
             <input
               type="text"
-              placeholder="Search or press Enter to pin..."
+              placeholder={searchExclude ? 'Exclude matching text (press Enter to pin)...' : 'Search or press Enter to pin...'}
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               onKeyDown={handleSearchKeyDown}
@@ -294,11 +292,11 @@ export function HistoryFilterBar({
             {setSearchExclude && (
               <button
                 type="button"
-                className={`btn sm !h-[38px] !px-3 ${searchExclude ? 'p' : ''}`}
+                className={`btn sm !h-[38px] !px-3 ${searchExclude ? '!bg-rose-600 !text-white !border-rose-600 hover:!bg-rose-700' : ''}`}
                 onClick={() => setSearchExclude(!searchExclude)}
                 title="Exclude matching typed results from display"
               >
-                Exclude
+                {searchExclude ? 'Exclude: ON' : 'Exclude'}
               </button>
             )}
             {isCustomFilterActive && (
@@ -350,11 +348,11 @@ export function HistoryFilterBar({
             {setSearchExclude && (
               <button
                 type="button"
-                className={`btn sm text-xs !h-7.5 !px-2.5 ${searchExclude ? 'p' : ''}`}
+                className={`btn sm text-xs !h-7.5 !px-2.5 ${searchExclude ? '!bg-rose-600 !text-white !border-rose-600 hover:!bg-rose-700' : ''}`}
                 onClick={() => setSearchExclude(!searchExclude)}
                 title="Exclude typed results"
               >
-                Exclude
+                {searchExclude ? 'Exclude: ON' : 'Exclude'}
               </button>
             )}
           </div>
@@ -598,7 +596,7 @@ export function HistoryFilterBar({
                   className={whatsappFilter === 'all' ? 'on' : ''}
                   onClick={() => setWhatsappFilter('all')}
                 >
-                  All {counts.all}
+                  All {counts.waAll ?? counts.all}
                 </button>
                 <button
                   type="button"
