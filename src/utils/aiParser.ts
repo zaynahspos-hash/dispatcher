@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { normalizeCityName, detectCityFromAddress, CITY_LIST } from './cityList'
+import { normalizeCityName, detectCityFromAddress } from './cityList'
 
 export interface Parcel {
   id: string
@@ -160,14 +160,23 @@ export async function parseParcelText(
       startIndex = 0
     }
 
-    const citiesListText = CITY_LIST.join(', ')
+    // Keep the prompt compact: the full 900+ city list is ~12KB and pushes every request
+    // into Groq free-tier TPM throttling. Client-side normalizeCityName() already resolves
+    // spellings/aliases against the full list, so we only send major hubs as anchors.
+    const majorCitiesHint = [
+      'LAHORE', 'KARACHI', 'ISLAMABAD', 'RAWALPINDI', 'FAISALABAD', 'MULTAN',
+      'PESHAWAR', 'QUETTA', 'SIALKOT', 'GUJRANWALA', 'HYDERABAD', 'SUKKUR',
+      'BAHAWALPUR', 'SARGODHA', 'GUJRAT', 'SHEIKHUPURA', 'SAHIWAL', 'OKARA',
+      'ABBOTTABAD', 'MARDAN', 'CHAKWAL', 'ATTOCK', 'MIRPUR (AJK)',
+      'MUZAFFARABAD (AJK)', 'HUNZA–NAGAR'
+    ].join(', ')
     const systemPrompt = `
-You are the world's most advanced autonomous Pakistani courier logistics data formatting & geographic intelligence engine for PostEx, Trax, Leopards, and TCS operations.
-Extract and clean ALL parcels from the text below and return a valid JSON array matching the exact system schema.
-NO CONVERSATIONAL SUMMARY AT THE END. Output ONLY a pure valid JSON array.
+You are a Pakistani courier logistics data extraction engine for PostEx, Trax, Leopards, and TCS.
+Extract and clean ALL parcels from the text below and return a valid JSON array matching the exact schema.
+Output ONLY a pure valid JSON array. No markdown fences. No conversational summary.
 
-APPROVED COURIER CITIES (REFERENCE LIST):
-${citiesListText}
+COMMON COURIER CITIES (anchors):
+${majorCitiesHint}
 
 CRITICAL FORMATTING & GEOGRAPHIC RULES:
 
@@ -199,9 +208,9 @@ CRITICAL FORMATTING & GEOGRAPHIC RULES:
    - Match 'Pc2', 'Pc 2', 'Pc3', '2 pcs', '3 items', '4 suit', 'qty 2' -> extract as integer number (e.g. 2, 3).
    - If missing in text, return null.
 
-6. CITY DETECTION, GEO-RESEARCH & VALIDATION:
-   - Cross-reference and match against the APPROVED COURIER CITIES list above.
-   - Auto-correct misspellings and abbreviations (e.g. 'Lahor' -> 'LAHORE', 'Karach' -> 'KARACHI', 'Fsd' -> 'FAISALABAD', 'Isb' -> 'ISLAMABAD', 'Rwp' -> 'RAWALPINDI', 'Mul' -> 'MULTAN', 'Skt' -> 'SIALKOT', 'Grw' -> 'GUJRANWALA', 'Psh' -> 'PESHAWAR', 'Qta' -> 'QUETTA').
+6. CITY DETECTION & VALIDATION:
+   - Determine the city from the address/city text, prefer the city written at the end of the address.
+   - Auto-correct common misspellings and abbreviations (e.g. 'Lahor' -> 'LAHORE', 'Karach' -> 'KARACHI', 'Fsd' -> 'FAISALABAD', 'Isb' -> 'ISLAMABAD', 'Rwp' -> 'RAWALPINDI', 'Mul' -> 'MULTAN', 'Skt' -> 'SIALKOT', 'Grw' -> 'GUJRANWALA', 'Psh' -> 'PESHAWAR', 'Qta' -> 'QUETTA').
    - 'Ali Abad hunzia' -> 'HUNZA–NAGAR'
    - 'Muzaffarabad Azad Kashmir' -> 'MUZAFFARABAD (AJK)'
    - 'HassanaAbbad' -> 'HASAN ABDAL'
@@ -256,8 +265,9 @@ Format:
 
     // Helper: wait ms
     const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
+    const REQUEST_TIMEOUT_MS = 25000
 
-    while (attempt < keys.length * 3 && !success) {
+    while (attempt < keys.length * 2 && !success) {
       const apiKey = keys[currentKeyIndex]
       console.log(`Trying ${provider.toUpperCase()} API (key ${currentKeyIndex + 1}/${keys.length})`)
 
@@ -287,7 +297,7 @@ Format:
               tools: [{
                 googleSearch: {}
               }]
-            })
+            }, { timeout: REQUEST_TIMEOUT_MS })
           } catch (groundingErr: any) {
             console.warn(`[Gemini Grounding] Fallback to direct model:`, groundingErr?.message)
             try {
@@ -303,7 +313,7 @@ Format:
                 generationConfig: {
                   responseMimeType: "application/json"
                 }
-              })
+              }, { timeout: REQUEST_TIMEOUT_MS })
             } catch (modelErr: any) {
               currentModel = (currentModel === 'gemini-3.5-flash') ? 'gemini-3.5-flash-lite' : 'gemini-3.8-flash'
               const fallbackUrl2 = `https://generativelanguage.googleapis.com/v1beta/models/${currentModel}:generateContent?key=${apiKey}`
@@ -318,7 +328,7 @@ Format:
                 generationConfig: {
                   responseMimeType: "application/json"
                 }
-              })
+              }, { timeout: REQUEST_TIMEOUT_MS })
             }
           }
 
@@ -339,10 +349,11 @@ Format:
           const url = 'https://api.anthropic.com/v1/messages'
           const res = await axios.post(url, {
             model: model,
-            max_tokens: 4000,
+            max_tokens: 2500,
             system: systemPrompt,
             messages: [{ role: 'user', content: rawText }]
           }, {
+            timeout: REQUEST_TIMEOUT_MS,
             headers: {
               'x-api-key': apiKey,
               'anthropic-version': '2023-06-01',
@@ -389,9 +400,9 @@ Format:
               { role: 'user', content: rawText }
             ],
             temperature: 0.1,
-            max_tokens: 4000,
+            max_tokens: 2500,
             ...(provider === 'deepseek' ? { enable_thinking: false } : {})
-          }, { headers })
+          }, { headers, timeout: REQUEST_TIMEOUT_MS })
 
           if (res.data?.choices?.[0]?.message?.content) {
             content = res.data.choices[0].message.content
@@ -504,10 +515,13 @@ Format:
         lastError = err
 
         if (status === 429) {
-          // Rate limit — wait with exponential backoff only if 1 key OR tried all keys once
-          if (keys.length === 1 || attempt >= keys.length) {
+          // Rate limit — short backoff only (never stall the merchant for 30s+).
+          // If the retry also hits 429, move on to the next key/provider (or rule engine).
+          if (attempt >= keys.length) {
             const retryAfter = parseInt(err?.response?.headers?.['retry-after'] || '0', 10)
-            const waitMs = retryAfter > 0 ? retryAfter * 1000 : Math.min(5000 * Math.pow(2, Math.floor(attempt / keys.length)), 30000)
+            const waitMs = retryAfter > 0
+              ? Math.min(retryAfter * 1000, 6000)
+              : Math.min(1500 * Math.pow(2, Math.floor(attempt / keys.length) - 1), 6000)
             console.log(`[Rate Limit] ${provider.toUpperCase()} — waiting ${waitMs / 1000}s before retry...`)
             await wait(waitMs)
           }
